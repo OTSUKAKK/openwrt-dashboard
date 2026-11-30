@@ -1,76 +1,129 @@
-# Flint 2 Security Dashboard（第一版 / 測試版）
+# Flint 2 Security Dashboard V2（WAN 歷史監控 / 測試版）
 
-基於 ja16779/openwrt-dashboard 的 MIT 授權介面樣式。原版 master 及安裝器不變。本目錄為 GL.iNet OpenWrt 21.02 / Python 3.9 適配版，僅讀取資料；不會設定防火牆、DNS、Fail2ban 或 Cloudflare。尚未在實體 Flint 2 驗證。
+適用目標：GL.iNet GL-MT6000、OpenWrt 21.02/fw3、Python 3.9。
+沿用 ja16779/openwrt-dashboard 的 MIT 介面樣式；master 不變。
+此版本只讀取 Fail2ban、Nginx 及系統資訊，新增獨立 WAN 歷史資料庫與手動啟用的防火牆 LOG 規則。不會放行、封鎖或修改原有 firewall verdict，不會修改 DNS、Nginx、Fail2ban 或 Cloudflare 設定。
 
-## 功能
-- CPU、RAM、thermal zone 溫度、WAN RX/TX 累計
-- WAN-NEW 日誌來源 IP、目的 Port 排行及最近 100 筆
-- 既有 Nginx security.log 登入失敗 IP 排行、服務篩選及最近 100 筆
-- 3 個現有 Jail 的 Fail2ban 當前 Ban IP 及 Action（dummy 不是真正封鎖）
-- 10 秒更新、10 秒後端快取、管理密碼、無 CDN 或外部查詢
-- 無 Docker、pip、額外資料庫；Python 標準庫（OpenWrt 可能分拆為不同套件）
+## V2 功能
 
-## 安裝（WinSCP）
-1. 下載 flint2-custom 分支 ZIP，將 flint2/monitor.py 及 flint2/index.html 上傳到 /opt/flint2-dashboard/。
-2. 將 flint2/security-monitor.init 上傳為 /etc/init.d/security-monitor。
-3. SSH 執行下列指令。請先確認 3081 未被其他服務使用。
+- WAN 新入站/INVALID 封包：IPv4/IPv6，所有目的 Port，DNAT 之前記錄。
+- 歷史查詢：今日、24 小時、7 日、30 日；按 IP、Port、協議及事件證據篩選，點擊 Port 或 IP 交叉查詢、分頁。
+- DNS 53 快捷篩選（TCP/UDP 入站封包，不等於 AdGuard Home 查詢次數）。
+- 可解析現有 fw3 REJECT(src wan) / DROP(src wan) 日誌；支援指定 WAN-ALLOW / WAN-DENY 標記。
+- 未有判定證據的事件維持「未確認」。拒絕/放行為獨立證據事件，不與 NEW 強行合併；可能重複計數。fw3 拒絕日誌可能為 DNAT 後地址/Port。
+- 30 秒批量寫入（1000 筆提前寫入），保留 30 日、最多約 40 萬筆、SQLite 主檔目標上限 180 MiB，預留 journal 開銷；非所有檔案合計硬上限。高流量時提早刪舊資料。歷史由收集器啟動後開始，不回填先前紀錄。
+- CPU/RAM/溫度、現行 Nginx Security Log、Fail2ban Ban/Jail 仍然保留。
+- Python 標準庫，無新 Docker；管理密碼、10 秒 UI 更新。
 
-```sh
-python3 -c 'import argparse, base64, collections, datetime, getpass, hashlib, hmac, ipaddress, json, os, re, secrets, subprocess, time, http.server, pathlib; print("OK")'
-python3 -c 'import hashlib; print(hashlib.pbkdf2_hmac("sha256",b"test",b"salt",120000).hex())'
-ls -l /opt/flint2-dashboard/ /etc/init.d/security-monitor
-netstat -lnt | grep ':3081 '
-```
+## 1. 上傳及測試
 
-若 import 失敗，先檢查現有 opkg feed 對應 Python 模組；不要混用其他 OpenWrt feed。若 3081 已被佔用，先停止操作。
+停止舊 dashboard（如已安裝），不要停止 Fail2ban：
 
-```sh
+~~~sh
+[ ! -x /etc/init.d/security-monitor ] || /etc/init.d/security-monitor stop
+mkdir -p /opt/flint2-dashboard
+~~~
+
+下載 flint2-custom ZIP，WinSCP 上傳 flint2 目錄內以下檔案：
+- monitor.py、history.py、index.html、wan-rules.sh、test_history.py → /opt/flint2-dashboard/
+- security-monitor.init → /etc/init.d/security-monitor
+
+保留原有 auth.json；不覆蓋或刪除 wan-history.sqlite3。
+不要上傳至公開網站目錄。
+
+~~~sh
 chmod 700 /opt/flint2-dashboard
 chmod 755 /etc/init.d/security-monitor
+chmod 700 /opt/flint2-dashboard/wan-rules.sh
+cd /opt/flint2-dashboard
+python3 -c 'import sqlite3, ssl, selectors, threading, http.server, getpass, hashlib; print("OK")'
+python3 -B test_history.py
+sh -n wan-rules.sh
+sh -n /etc/init.d/security-monitor
+~~~
+
+如果未通過，先停止部署。OpenWrt Python 標準庫可能分拆；使用現有相容套件源，勿混用其他 OpenWrt 版本。
+
+## 2. Web UI
+
+如未設定密碼：
+~~~sh
 python3 -B /opt/flint2-dashboard/monitor.py --set-password
+~~~
+
+預設只監聽 127.0.0.1:3081。可使用 SSH Local Forward 3081，或直接 LAN HTTPS。
+如不使用 SSH Tunnel，建立 root-only /etc/security-monitor.conf，指定 Router LAN IP 及可用的 TLS 證書/私鑰（實際檔案路徑需自行替換；證書應符合瀏覽器訪問名稱）。
+
+~~~sh
+umask 077
+cat > /etc/security-monitor.conf <<'EOF'
+BIND=192.168.1.1
+PORT=3081
+TLS_CERT=/path/to/fullchain.pem
+TLS_KEY=/path/to/privkey.pem
+EOF
+~~~
+
+修改真實證書路徑後啟動。可使用對應證書的內網 DNS 名稱及 :3081；不要將服務透過 Cloudflare 公開。須確認防火牆只允許可信 LAN 管理裝置。若只供短暫隔離 LAN 測試，可清空 TLS_CERT/TLS_KEY 並設定 ALLOW_INSECURE_HTTP=1，使用 http://192.168.1.1:3081；Basic Auth 密碼不會加密，因此不建議長期使用。
+
+~~~sh
 /etc/init.d/security-monitor start
-```
-
-先測試成功後再執行 `/etc/init.d/security-monitor enable`。
-
-### 開啟介面
-預設只監聽 Router 的 127.0.0.1:3081，避免直接用 HTTP 在 LAN 傳送 Basic Auth 密碼。PuTTY → Connection → SSH → Tunnels：Source port 3081、Destination 127.0.0.1:3081、Local → Add；建立 SSH 連線後，瀏覽 http://127.0.0.1:3081/。帳號 admin，密碼是安裝時所設定。不要將本機轉發開放予其他主機。
-
-如需直接 LAN HTTPS，另行配置有 TLS 及存取限制的反向代理。不要透過 Cloudflare 公開。
-
-### WAN 監控（可選）
-預設不新增防火牆規則。先用下列指令確認 fw3 的 WAN input chain 存在；如不存在，不要盲目新增規則。
-
-```sh
-iptables -S zone_wan_input
-```
-
-臨時記錄（IPv4、Router WAN input、NEW 封包；只 LOG，不變更 verdict）：
-
-```sh
-iptables -C zone_wan_input -m conntrack --ctstate NEW -m limit --limit 30/minute --limit-burst 20 -j LOG --log-prefix "WAN-NEW: " 2>/dev/null || iptables -I zone_wan_input 1 -m conntrack --ctstate NEW -m limit --limit 30/minute --limit-burst 20 -j LOG --log-prefix "WAN-NEW: "
-logread | grep 'WAN-NEW: ' | tail -n 10
-```
-
-由外部網路對自己的 WAN 發出測試連線。若無日誌，檢查是否 CGNAT、上游封鎖、接口或 chain 不符。不要將 WAN 上的服務開放作測試。規則在 firewall reload 後可能消失。只記錄 NEW 封包，並不代表實際攻擊、成功連線或拒絕；重傳可能重複計算，rate limit 可能遺漏。IPv6 與 port forwarding 目前未設定收集規則。持久化規則待實測後另行設計。
-
-移除上述臨時規則：
-
-```sh
-iptables -D zone_wan_input -m conntrack --ctstate NEW -m limit --limit 30/minute --limit-burst 20 -j LOG --log-prefix "WAN-NEW: "
-```
-
-### 測試與回復
-```sh
-logread | grep -i security-monitor | tail -n 20
 netstat -lnt | grep ':3081 '
-fail2ban-client status
-```
-未測試實際效能；使用者可比較啟動前後 free 及 top。WAN 數據僅為 logread 緩衝區，登入數據僅為現行 security.log 最近最多 1 MiB；非完整歷史、非每日統計。Vaultwarden 400 可能含非密碼錯誤。未整合輪替歷史、手動 Ban/Unban、Cloudflare API、AdGuard Home、Docker。所有帳密與日誌只放路由器，不要提交 GitHub。
+logread | grep -i security-monitor | tail -n 20
+~~~
 
-停止並取消自動啟動：
-```sh
+UI 正常後才執行 /etc/init.d/security-monitor enable。
+
+## 3. WAN 監控（手動啟用）
+
+先確認真正 WAN L3 介面（例如 eth1 或 pppoe-wan，以實際輸出為準）：
+
+~~~sh
+ubus call network.interface.wan status
+ubus call network.interface.wan6 status
+iptables -t mangle -S PREROUTING
+ip6tables -t mangle -S PREROUTING
+~~~
+
+如之前安裝了 V1 的 zone_wan_input LOG 規則，先移除那條確切規則（避免重複記錄）。
+~~~sh
+iptables -D zone_wan_input -m conntrack --ctstate NEW -m limit --limit 30/minute --limit-burst 20 -j LOG --log-prefix "WAN-NEW: "
+~~~
+
+以下以 eth1 為例，必須替換成實際 WAN L3 device；IPv6 可能不同。多 WAN 可在同一命令給多個介面。請勿使用 LAN 介面。
+~~~sh
+cd /opt/flint2-dashboard
+sh wan-rules.sh enable 4 eth1
+sh wan-rules.sh enable 6 eth1
+sh wan-rules.sh status 4
+sh wan-rules.sh status 6
+logread | grep -E 'WAN-NEW:|WAN-INVALID:' | tail -n 20
+~~~
+
+規則插入 mangle PREROUTING，監察 NEW/ORIGINAL 與 INVALID，不變更原有 firewall verdict。正常已建立出站回應不符合 NEW/ORIGINAL；INVALID 可能包括異常回應，故獨立標記。每個地址族、每類事件共享 120/minute、burst 60；PREROUTING 跳轉計數與 LOG 計數的差值可輔助估計因限速未記錄的封包。不是逐封包完整審計，硬體卸載、核心 printk 限流、logread 中斷、上游防火牆、重傳等皆影響完整性。規則可能於 firewall reload 後消失；待確認實機相容性後再做永久 hotplug/firewall include。
+
+從自己的外部網路測試既有服務及一個未開放 Port；不要為測試新開任何服務。等待最多約 30 秒寫入，Web UI 查看目的 Port 與 IP。若要測試拒絕證據，先檢查 fw3 zone_wan_src_REJECT/DROP 是否已配置正確 LOG。不要把 NEW 等同於 ACCEPT 或登入成功。
+
+## 4. 檢查及回復
+~~~sh
+cd /opt/flint2-dashboard
+ls -lh wan-history.sqlite3*
+sh wan-rules.sh status 4
+sh wan-rules.sh status 6
+fail2ban-client status
+free
+~~~
+
+移除規則（替換為 enable 時所用的介面）：
+~~~sh
+sh wan-rules.sh disable 4 eth1
+sh wan-rules.sh disable 6 eth1
 /etc/init.d/security-monitor stop
 /etc/init.d/security-monitor disable
-```
-若曾新增 WAN LOG 規則，按上面指令移除。停止本服務不會停止 Nginx 或 Fail2ban。
+~~~
+
+不需要修改原有 Fail2ban/Nginx/Cron。停止服務時保留資料庫。移除 SQLite 檔案會刪除歷史，先停止及備份才可操作。
+
+## 尚未完成／驗證
+
+未在實體 Flint 2 執行測試，未確認 Python/iptables/ip6tables 模組、效能及日誌格式。未自動部署 ACCEPT/DROP verdict hooks、Conntrack 歷史或 AdGuard Home Query Log API；DNS 53 是封包紀錄，不是 DNS 使用者身份或查詢統計。保留原有 Fail2ban UI 直至新版實測通過。所有真實 IP、日誌、資料庫、認證檔、TLS 私鑰只存路由器，不提交 GitHub。

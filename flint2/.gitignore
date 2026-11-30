@@ -2,3 +2,4 @@ auth.json
 auth.json.tmp
 __pycache__/
 *.pyc
+wan-history.sqlite3*

@@ -4,8 +4,19 @@ STOP=10
 USE_PROCD=1
 
 start_service() {
+    BIND=127.0.0.1
+    PORT=3081
+    TLS_CERT=
+    TLS_KEY=
+    ALLOW_INSECURE_HTTP=0
+    [ ! -f /etc/security-monitor.conf ] || . /etc/security-monitor.conf
+    set -- /usr/bin/python3 -B /opt/flint2-dashboard/monitor.py --bind "$BIND" --port "$PORT"
+    if [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
+        set -- "$@" --tls-cert "$TLS_CERT" --tls-key "$TLS_KEY"
+    fi
+    [ "$ALLOW_INSECURE_HTTP" != 1 ] || set -- "$@" --allow-insecure-http
     procd_open_instance
-    procd_set_param command /usr/bin/python3 -B /opt/flint2-dashboard/monitor.py
+    procd_set_param command "$@"
     procd_set_param respawn 3600 5 5
     procd_set_param stdout 1
     procd_set_param stderr 1

@@ -14,6 +14,10 @@ import re
 import secrets
 import subprocess
 import time
+import signal
+import ssl
+from urllib.parse import urlsplit, parse_qs
+import history
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -207,9 +211,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             self.reply(401, b"Authentication required")
             return
-        if self.path == "/":
+        target = urlsplit(self.path)
+        if target.path == "/":
             self.reply(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path == "/api/status":
+        elif target.path == "/api/history":
+            try:
+                data = history.query(parse_qs(target.query, keep_blank_values=True, max_num_fields=10))
+                data["collector"] = dict(self.server.collector.status)
+                self.reply(200, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            except ValueError as e:
+                self.reply(400, str(e).encode())
+            except history.sqlite3.Error:
+                self.reply(503, b"History database unavailable")
+        elif target.path == "/api/status":
             self.reply(200, json.dumps(snapshot(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
         else:
             self.reply(404, b"Not found")
@@ -221,6 +235,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--set-password", action="store_true")
     parser.add_argument("--port", type=int, default=3081)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--tls-cert")
+    parser.add_argument("--tls-key")
+    parser.add_argument("--allow-insecure-http", action="store_true")
     args = parser.parse_args()
     if args.set_password:
         setup_password()
@@ -228,10 +246,30 @@ def main():
     if AUTH.stat().st_mode & 0o077:
         raise SystemExit("auth.json must be private (chmod 600)")
     auth = json.loads(AUTH.read_text())
-    server = HTTPServer(("127.0.0.1", args.port), Handler)
+    if not ipaddress.ip_address(args.bind).is_loopback and not args.tls_cert and not args.allow_insecure_http:
+        parser.error("Non-loopback HTTP requires explicit --allow-insecure-http or TLS")
+    if bool(args.tls_cert) != bool(args.tls_key):
+        parser.error("TLS requires both certificate and key")
+    os.umask(0o077)
+    server = HTTPServer((args.bind, args.port), Handler)
+    if args.tls_cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(args.tls_cert, args.tls_key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
     server.salt = bytes.fromhex(auth["salt"])
     server.digest = bytes.fromhex(auth["digest"])
-    server.serve_forever()
+    server.collector = history.Collector()
+    server.collector.start()
+    def stop(signum, frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        server.collector.close()
 
 if __name__ == "__main__":
     main()

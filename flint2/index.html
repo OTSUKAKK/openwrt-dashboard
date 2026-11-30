@@ -81,9 +81,15 @@
 <div id="notice" role="status"></div>
 <main class="grid">
 <section class="card"><h2>系統</h2><div class="metric">CPU <span class="metric-value" id="cpu">—</span></div><div class="metric">RAM 已用 <span class="metric-value" id="ram">—</span></div><div class="metric">溫度 <span class="metric-value" id="temp">—</span></div><div class="metric">WAN <span id="wanDev">—</span></div><div class="metric">RX / TX 累計 <span id="traffic">—</span></div></section>
-<section class="card"><h2>WAN 連線嘗試</h2><div class="metric">已記錄封包 <span class="metric-value" id="wanCount">—</span></div><div class="metric">獨立 IP <span class="metric-value" id="wanUnique">—</span></div><p class="muted">只計算目前 logread 緩衝區內 WAN-NEW 日誌；可能限速及重複。</p><h2>來源 IP 排行</h2><div id="wanTop"></div><h2>目的 Port 排行</h2><div id="ports"></div></section>
+<section class="card"><h2>WAN 連線嘗試</h2><div class="metric">已記錄封包 <span class="metric-value" id="wanCount">—</span></div><div class="metric">獨立 IP <span class="metric-value" id="wanUnique">—</span></div><p class="muted">即時緩衝區 WAN-NEW 日誌；長期統計請看下方歷史查詢。</p><h2>來源 IP 排行</h2><div id="wanTop"></div><h2>目的 Port 排行</h2><div id="ports"></div></section>
 <section class="card"><h2>登入失敗</h2><div class="metric">符合規則請求 <span class="metric-value" id="loginCount">—</span></div><div class="metric">獨立 IP <span class="metric-value" id="loginUnique">—</span></div><p class="muted">目前 security.log 最近最多 1 MiB；不代表所有登入或今日累計。</p><h2>來源 IP 排行</h2><div id="loginTop"></div></section>
 <section class="card wide"><h2>Fail2ban 當前 Ban / Jail</h2><p class="muted">dummy 代表模擬 Ban，不是真正封鎖。</p><div class="table-wrap"><table><thead><tr><th>Jail</th><th>Action</th><th>IP</th></tr></thead><tbody id="bans"></tbody></table></div></section>
+<section class="card wide"><h2>WAN Port / IP 歷史查詢</h2>
+<p class="muted">按 Port 或來源 IP 查看歷史。入站嘗試、拒絕及放行證據分別計數；同一封包可能產生多條事件，並非連線成功次數。</p>
+<div class="toolbar"><select id="hPeriod" aria-label="時間"><option value="today">今日</option><option value="24h" selected>最近 24 小時</option><option value="7d">7 日</option><option value="30d">30 日</option></select><input id="hPort" type="number" min="0" max="65535" placeholder="目的 Port" aria-label="目的 Port"><input id="hIP" placeholder="完整 IPv4 / IPv6" aria-label="來源 IP"><select id="hProto" aria-label="協議"><option value="">全部協議</option><option>TCP</option><option>UDP</option><option>ICMP</option><option value="ICMPV6">ICMPv6</option><option>OTHER</option></select><select id="hResult" aria-label="結果"><option value="">全部結果</option><option value="unknown">未確認</option><option value="denied">拒絕證據</option><option value="allowed">放行證據</option></select><button id="hApply">查詢</button><button id="hReset">清除</button><button id="hDNS">DNS 53</button></div>
+<div id="hNotice" class="muted" role="status">等待歷史資料</div><p id="hTotals" class="metric-value"></p>
+<div class="grid"><div><h2>目的 Port 排行（點擊查詢）</h2><div class="table-wrap"><table><thead><tr><th>協議 / Port</th><th>事件</th><th>IP 數</th></tr></thead><tbody id="hPorts"></tbody></table></div></div><div><h2>來源 IP 排行（點擊查詢）</h2><div class="table-wrap"><table><thead><tr><th>IP</th><th>事件</th><th>最後活動</th></tr></thead><tbody id="hIPs"></tbody></table></div></div></div>
+<h2>歷史事件</h2><div class="table-wrap"><table><thead><tr><th>時間</th><th>來源 IP</th><th>目的 IP</th><th>接口</th><th>協議</th><th>來源 Port</th><th>目的 Port</th><th>結果</th><th>證據</th></tr></thead><tbody id="hRows"></tbody></table></div><div class="toolbar"><button id="hFirst">最新一頁</button><button id="hNext" disabled>下一頁</button></div></section>
 <section class="card wide"><h2>最近 WAN 事件（最多 100 條）</h2><div class="toolbar"><input id="wanSearch" placeholder="搜尋 IP / Port / 接口" aria-label="搜尋 WAN 事件"></div><div class="table-wrap"><table><thead><tr><th>時間</th><th>來源 IP</th><th>目的 IP</th><th>接口</th><th>協議</th><th>Port</th></tr></thead><tbody id="wanRows"></tbody></table></div></section>
 <section class="card wide"><h2>最近登入失敗（最多 100 條）</h2><div class="toolbar"><input id="loginSearch" placeholder="搜尋 IP / 服務" aria-label="搜尋登入失敗"><select id="jailFilter" aria-label="服務"><option value="">全部服務</option><option value="nginx-filebrowser">File Browser</option><option value="nginx-vaultwarden">Vaultwarden</option><option value="nginx-guacamole">Guacamole</option></select></div><div class="table-wrap"><table><thead><tr><th>時間</th><th>來源 IP</th><th>服務</th><th>HTTP</th><th>Fail2ban 狀態</th></tr></thead><tbody id="loginRows"></tbody></table></div></section>
 </main>
@@ -132,4 +138,38 @@ async function update(){
 }
 by('refresh').addEventListener('click',update);by('wanSearch').addEventListener('input',renderRows);by('loginSearch').addEventListener('input',renderRows);by('jailFilter').addEventListener('change',renderRows);
 update();setInterval(update,10000);
+let hBusy=false,hQueued=false,hCursor=null,hNext=null,hGeneration=0;
+const localTime=n=>n==null?'—':new Date(n*1000).toLocaleString();
+const resultLabel={unknown:'未確認',allowed:'放行證據',denied:'拒絕證據'};
+function hButton(text,click){const b=document.createElement('button');b.type='button';b.textContent=text;b.addEventListener('click',click);return b;}
+function hTable(id,rows,cols){const root=by(id);root.replaceChildren();if(!rows.length){const td=root.insertRow().insertCell();td.colSpan=cols;td.textContent='沒有紀錄';return;}for(const row of rows){const tr=root.insertRow();for(const v of row){const td=tr.insertCell();if(v instanceof Node)td.append(v);else td.textContent=v??'—';}}}
+function hSelectPort(p,proto){by('hPort').value=p;by('hProto').value=['TCP','UDP','ICMP','ICMPV6'].includes(proto)?proto:'';hSearch();}
+function hSelectIP(ip){by('hIP').value=ip;hSearch();}
+function hSearch(){hCursor=null;hGeneration++;hUpdate();}
+async function hUpdate(){
+ if(hBusy){hQueued=true;return;}hBusy=true;const generation=hGeneration;
+ try{
+  const params=new URLSearchParams({period:by('hPeriod').value,port:by('hPort').value,ip:by('hIP').value.trim(),proto:by('hProto').value,result:by('hResult').value});
+  if(hCursor)params.set('before',hCursor);
+  const r=await fetch('/api/history?'+params,{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const d=await r.json();if(generation!==hGeneration)return;
+  const c=d.collector;
+  put('hNotice',(c.running?'收集器運行中':'收集器未連線')+' · 本次啟動已寫入 '+c.saved+' · 已知遺失 '+c.lost+' · 重連 '+c.reconnects+' · 最後寫入 '+localTime(c.last_commit)+' · 資料庫 '+(d.capacity_bytes/1048576).toFixed(1)+' MiB'+(c.error?' · '+c.error:''));
+  put('hTotals',d.total.toLocaleString()+' 筆事件 · '+d.unique_ips.toLocaleString()+' 個 IP · '+d.outcomes.map(x=>resultLabel[x.result]+' '+x.count).join(' / '));
+  hTable('hPorts',d.ports.map(x=>[hButton(x.proto+'/'+x.port,()=>hSelectPort(x.port,x.proto)),x.count,x.ips]),3);
+  hTable('hIPs',d.ips.map(x=>[hButton(x.ip,()=>hSelectIP(x.ip)),x.count,localTime(x.last)]),3);
+  hTable('hRows',d.rows.map(x=>[localTime(x.ts),hButton(x.ip,()=>hSelectIP(x.ip)),x.dst,x.iface,x.proto,x.sport,x.port==null?'—':hButton(x.port,()=>hSelectPort(x.port,x.proto)),resultLabel[x.result],x.evidence]),9);
+  hNext=d.next_before;by('hNext').disabled=!hNext;
+ }catch(e){put('hNotice','歷史查詢失敗：'+e.message+'；舊資料可能仍然顯示。');}
+ finally{hBusy=false;if(hQueued){hQueued=false;hUpdate();}}
+}
+by('hApply').addEventListener('click',hSearch);by('hFirst').addEventListener('click',hSearch);
+by('hNext').addEventListener('click',()=>{if(hNext){hCursor=hNext;hGeneration++;hUpdate();}});
+by('hReset').addEventListener('click',()=>{for(const id of ['hPort','hIP','hProto','hResult'])by(id).value='';by('hPeriod').value='24h';hSearch();});
+by('hDNS').addEventListener('click',()=>{by('hPort').value=53;by('hIP').value='';by('hProto').value='';by('hResult').value='';hSearch();});
+for(const id of ['hPeriod','hProto','hResult'])by(id).addEventListener('change',hSearch);
+for(const id of ['hPort','hIP'])by(id).addEventListener('keydown',e=>{if(e.key==='Enter')hSearch();});
+hUpdate();setInterval(()=>{if(!hCursor&&!hBusy)hUpdate();},10000);
+
 </script></body></html>

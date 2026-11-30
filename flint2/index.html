@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flint 2 Security Dashboard</title>
+<!-- Visual styling adapted from ja16779/openwrt-dashboard (MIT); see repository LICENSE. -->
+<style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            color: #fff;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .header h1 {
+            font-size: 2em;
+            background: linear-gradient(90deg, #00d4ff, #00ff88);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .status-dot {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+            animation: pulse 2s infinite;
+        }
+        .status-dot.online { background: #00ff88; box-shadow: 0 0 10px #00ff88; }
+        .status-dot.offline { background: #ff4757; box-shadow: 0 0 10px #ff4757; }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        .card {
+            background: rgba(255,255,255,0.05);
+            border-radius: 16px;
+            padding: 20px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        .card h2 {
+            font-size: 0.9em;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .metric {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 0;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+        }
+        .metric:last-child { border-bottom: none; }
+        .metric-value {
+            font-size: 1.5em;
+            font-weight: 700;
+            color: #00d4ff;
+        }
+        .metric-value.green { color: #00ff88; }
+        .metric-value.yellow { color: #ffa502; }
+        .metric-value.red { color: #ff4757; }
+        .progress-bar {
+            width: 100%;
+body{font-size:14px}.header{margin-bottom:20px}.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}.wide{grid-column:1/-1}.muted{color:#a8b5cc;font-size:.85em}.table-wrap{overflow:auto;max-height:380px}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}td,th{padding:9px;border-bottom:1px solid #ffffff15}th{color:#a8b5cc;position:sticky;top:0;background:#20273e}button,input,select{color:#fff;background:#26334b;border:1px solid #ffffff30;border-radius:6px;padding:8px}button{cursor:pointer}input{max-width:100%}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.bad{color:#ff7585}.ok{color:#00ff88}.metric-value{overflow-wrap:anywhere;font-size:1.2em}.card h2{color:#b4c3d8}.rank{padding:8px 0;border-bottom:1px solid #ffffff15;display:flex;justify-content:space-between;gap:8px}.rank span{overflow-wrap:anywhere}#notice{margin:10px auto;max-width:1400px;text-align:center;color:#ffa502}
+</style></head><body>
+<header class="header"><h1>Flint 2 Security Dashboard</h1><p class="muted">唯讀監控 · 每 10 秒更新 · 無外部服務</p><p id="updated" class="muted">未連接</p><button id="refresh">立即更新</button></header>
+<div id="notice" role="status"></div>
+<main class="grid">
+<section class="card"><h2>系統</h2><div class="metric">CPU <span class="metric-value" id="cpu">—</span></div><div class="metric">RAM 已用 <span class="metric-value" id="ram">—</span></div><div class="metric">溫度 <span class="metric-value" id="temp">—</span></div><div class="metric">WAN <span id="wanDev">—</span></div><div class="metric">RX / TX 累計 <span id="traffic">—</span></div></section>
+<section class="card"><h2>WAN 連線嘗試</h2><div class="metric">已記錄封包 <span class="metric-value" id="wanCount">—</span></div><div class="metric">獨立 IP <span class="metric-value" id="wanUnique">—</span></div><p class="muted">只計算目前 logread 緩衝區內 WAN-NEW 日誌；可能限速及重複。</p><h2>來源 IP 排行</h2><div id="wanTop"></div><h2>目的 Port 排行</h2><div id="ports"></div></section>
+<section class="card"><h2>登入失敗</h2><div class="metric">符合規則請求 <span class="metric-value" id="loginCount">—</span></div><div class="metric">獨立 IP <span class="metric-value" id="loginUnique">—</span></div><p class="muted">目前 security.log 最近最多 1 MiB；不代表所有登入或今日累計。</p><h2>來源 IP 排行</h2><div id="loginTop"></div></section>
+<section class="card wide"><h2>Fail2ban 當前 Ban / Jail</h2><p class="muted">dummy 代表模擬 Ban，不是真正封鎖。</p><div class="table-wrap"><table><thead><tr><th>Jail</th><th>Action</th><th>IP</th></tr></thead><tbody id="bans"></tbody></table></div></section>
+<section class="card wide"><h2>最近 WAN 事件（最多 100 條）</h2><div class="toolbar"><input id="wanSearch" placeholder="搜尋 IP / Port / 接口" aria-label="搜尋 WAN 事件"></div><div class="table-wrap"><table><thead><tr><th>時間</th><th>來源 IP</th><th>目的 IP</th><th>接口</th><th>協議</th><th>Port</th></tr></thead><tbody id="wanRows"></tbody></table></div></section>
+<section class="card wide"><h2>最近登入失敗（最多 100 條）</h2><div class="toolbar"><input id="loginSearch" placeholder="搜尋 IP / 服務" aria-label="搜尋登入失敗"><select id="jailFilter" aria-label="服務"><option value="">全部服務</option><option value="nginx-filebrowser">File Browser</option><option value="nginx-vaultwarden">Vaultwarden</option><option value="nginx-guacamole">Guacamole</option></select></div><div class="table-wrap"><table><thead><tr><th>時間</th><th>來源 IP</th><th>服務</th><th>HTTP</th><th>Fail2ban 狀態</th></tr></thead><tbody id="loginRows"></tbody></table></div></section>
+</main>
+<script>
+'use strict';
+let latest=null,busy=false;
+const by=id=>document.getElementById(id);
+const put=(id,value)=>{by(id).textContent=value??'—';};
+function table(id, rows, cols){
+ const root=by(id); root.replaceChildren();
+ if(!rows.length){const tr=root.insertRow(),td=tr.insertCell();td.colSpan=cols;td.textContent='沒有紀錄';return;}
+ for(const row of rows){const tr=root.insertRow();for(const v of row){tr.insertCell().textContent=v??'—';}}
+}
+function rank(id,rows){
+ const root=by(id);root.replaceChildren();
+ if(!rows.length){root.textContent='沒有紀錄';return;}
+ for(const r of rows){const div=document.createElement('div');div.className='rank';for(const v of [r.value,r.count]){const span=document.createElement('span');span.textContent=v;div.append(span);}root.append(div);}
+}
+function status(r){const b=latest.bans[r.jail];if(!b||b.error)return '未知';if(!b.ips.includes(r.ip))return '未列入 Ban';return b.actions.includes('dummy')?'模擬 Ban':'Fail2ban Ban';}
+function matches(row,q){return Object.values(row).some(v=>String(v).toLowerCase().includes(q.toLowerCase()));}
+function renderRows(){
+ if(!latest)return;
+ const w=by('wanSearch').value,l=by('loginSearch').value,j=by('jailFilter').value;
+ table('wanRows',latest.wan.recent.filter(r=>matches(r,w)).map(r=>[r.time,r.ip,r.dst,r.interface,r.proto,r.port]),6);
+ table('loginRows',latest.login.recent.filter(r=>(!j||r.jail===j)&&matches(r,l)).map(r=>[r.time,r.ip,r.jail,r.status,status(r)]),5);
+}
+const mib=n=>typeof n==='number'?(n/1048576).toFixed(1)+' MiB':'—';
+function render(d){
+ latest=d;const s=d.system,w=s.wan||{};
+ put('updated','最後更新：'+d.time);
+ put('cpu',s.cpu==null?'—':s.cpu+'%');put('ram',s.mem_total?Math.round(100*(1-s.mem_available/s.mem_total))+'%':'—');
+ put('temp',(s.temperatures||[]).map(t=>t.type+' '+t.c+'°C').join(' / ')||'—');
+ put('wanDev',w.device?(w.device+(w.up?' · UP':' · DOWN')):'—');put('traffic',mib(w.rx)+' / '+mib(w.tx));
+ put('wanCount',d.errors.wan?'—':d.wan.total);put('wanUnique',d.errors.wan?'—':d.wan.unique);
+ put('loginCount',d.errors.login?'—':d.login.total);put('loginUnique',d.errors.login?'—':d.login.unique);
+ rank('wanTop',d.wan.top);rank('ports',d.wan.ports);rank('loginTop',d.login.top);
+ table('bans',Object.entries(d.bans).map(([j,b])=>[j,b.error?'讀取失敗':b.actions.join(', '),b.error?'未知':b.ips.join(', ')||'沒有']),3);
+ const notes=Object.values(d.errors);if(!d.wan.total&&!d.errors.wan)notes.push('目前無 WAN-NEW 記錄；可能未啟用記錄規則或未有符合封包。');
+ put('notice',notes.join(' · '));renderRows();
+}
+async function update(){
+ if(busy)return;busy=true;
+ try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);render(await r.json());}
+ catch(e){put('notice','更新失敗：'+e.message+'；如有舊資料，並非即時狀態。');}
+ finally{busy=false;}
+}
+by('refresh').addEventListener('click',update);by('wanSearch').addEventListener('input',renderRows);by('loginSearch').addEventListener('input',renderRows);by('jailFilter').addEventListener('change',renderRows);
+update();setInterval(update,10000);
+</script></body></html>

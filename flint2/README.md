@@ -124,6 +124,10 @@ sh wan-rules.sh disable 6 eth1
 
 不需要修改原有 Fail2ban/Nginx/Cron。停止服務時保留資料庫。移除 SQLite 檔案會刪除歷史，先停止及備份才可操作。
 
+## 離線驗證
+
+已從 GitHub 取得並以 Git blob SHA 核對 history.py、test_history.py、wan-rules.sh；在開發環境執行 test_history.py（2 個測試，通過），以及 sh -n wan-rules.sh（通過）。這不代表 Router 核心規則或 Web UI 已通過實機測試。
+
 ## 尚未完成／驗證
 
 未在實體 Flint 2 執行測試，未確認 Python/iptables/ip6tables 模組、效能及日誌格式。未自動部署 ACCEPT/DROP verdict hooks、Conntrack 歷史或 AdGuard Home Query Log API；DNS 53 是封包紀錄，不是 DNS 使用者身份或查詢統計。保留原有 Fail2ban UI 直至新版實測通過。所有真實 IP、日誌、資料庫、認證檔、TLS 私鑰只存路由器，不提交 GitHub。

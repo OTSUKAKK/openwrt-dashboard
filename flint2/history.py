@@ -10,6 +10,8 @@ import threading
 import time
 from pathlib import Path
 
+# logread -e uses different regex dialects across releases; filter in Python.
+
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / "wan-history.sqlite3"
 RETENTION = 30 * 86400
@@ -145,8 +147,7 @@ class Collector:
                 sel = selectors.DefaultSelector()
                 try:
                     # On OpenWrt logread -f starts with new messages (no backfill).
-                    p = subprocess.Popen(["logread", "-f", "-e",
-                        "WAN-NEW:|WAN-INVALID:|WAN-ALLOW:|WAN-DENY:|REJECT\\(src wan\\)|DROP\\(src wan\\)"],
+                    p = subprocess.Popen(["logread", "-f"],
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                     sel.register(p.stdout, selectors.EVENT_READ)
                     self.status["running"] = True
